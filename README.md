@@ -18,6 +18,10 @@ Everything runs in your browser from Home Assistant's own data. The card makes *
 | ![Sensor page](images/text-page.png) | ![Plane overhead](images/flights.png) |
 | ![Pixel art](images/art-sunset.png) | ![Puzzle mode](images/puzzle.png) |
 
+## About this project
+
+This is a hobby project, looked after in my spare time. If something breaks after a Home Assistant update, please [open an issue](https://github.com/simonbanbury-del/split-flap-board-card/issues) with your card YAML, Home Assistant version and the error text. Fixes, improvements and new pixel-art designs are very welcome as pull requests.
+
 ## Installation
 
 ### HACS (custom repository)
