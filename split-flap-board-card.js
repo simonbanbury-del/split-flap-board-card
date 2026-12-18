@@ -5,7 +5,7 @@
  * MIT licence. No external network requests; everything comes from Home Assistant.
  */
 (() => {
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const CHARS = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$()-+&=;:'\"%,./?°";
   const COLOURS = { R: '#d8433a', O: '#ef8a2b', Y: '#f2c230', G: '#3f9b55', B: '#2f6fc4', V: '#7d4bb0', W: '#f2efe8', K: '#000' };
   const SEQ = CHARS.split('').concat(Object.keys(COLOURS).map(c => '{' + c + '}'));
@@ -45,6 +45,10 @@
       this.page = 0; this.lastRot = 0; this.lastKey = ''; this.artIndex = -1;
     }
     setConfig(c) {
+      if (!c || typeof c !== 'object') throw new Error('Split-Flap Board Card: configuration missing');
+      if (c.pages != null && !Array.isArray(c.pages)) throw new Error('Split-Flap Board Card: "pages" must be a list, e.g. pages: [{type: clock}]');
+      if (c.puzzle != null && (typeof c.puzzle !== 'object' || !Array.isArray(c.puzzle.codes))) throw new Error('Split-Flap Board Card: "puzzle" needs a "codes" list');
+      ['message_entity', 'event_entity'].forEach(k => { if (c[k] != null && !/^input_text\./.test(String(c[k]))) throw new Error(`Split-Flap Board Card: "${k}" must be an input_text entity`); });
       this.c = Object.assign({
         rows: 6, cols: 22,
         message_entity: null, message_hours: 4,
@@ -54,21 +58,25 @@
         sound: true,
         pages: [{ type: 'clock' }],
         puzzle: null
-      }, c || {});
+      }, c);
+      this.c.pages = (this.c.pages || []).filter(p => p && typeof p === 'object');
+      this.c.message_hours = +this.c.message_hours || 4; this.c.event_minutes = +this.c.event_minutes || 30; this.c.rotate_seconds = Math.max(5, +this.c.rotate_seconds || 45);
       this.R = Math.max(2, Math.min(12, +this.c.rows || 6));
       this.C = Math.max(8, Math.min(40, +this.c.cols || 22));
       this.cur = Array.from({ length: this.R }, () => Array(this.C).fill(' '));
-      if (this.c.puzzle && Array.isArray(this.c.puzzle.codes)) this.codes = this.c.puzzle.codes.map(p => ({ text: String(p.text || ''), hint: String(p.hint || ''), a: h31(p.answer || '') }));
+      this.codes = null; this.flashUntil = 0; this.lastKey = ''; this.lastRot = 0; this.artCache = null;
+      if (this.c.puzzle && Array.isArray(this.c.puzzle.codes)) this.codes = this.c.puzzle.codes.filter(p => p && typeof p === 'object').map(p => ({ text: String(p.text || ''), hint: String(p.hint || ''), a: h31(p.answer || '') }));
       this.built = false;
       if (this._h) this.build();
     }
     getCardSize() { return 8; }
-    set hass(h) { this._h = h; if (!this.built) this.build(); this.tick(); }
-    connectedCallback() { if (!this.timer) this.timer = setInterval(() => this.tick(), 5000); }
+    getGridOptions() { return { columns: 12, min_columns: 6, rows: 'auto' }; }
+    set hass(h) { this._h = h; try { if (!this.built) this.build(); this.tick(); } catch (e) { console.warn('split-flap-board-card:', e); } }
+    connectedCallback() { if (!this.timer) this.timer = setInterval(() => { try { this.tick(); } catch (e) { console.warn('split-flap-board-card:', e); } }, 5000); }
     disconnectedCallback() { clearInterval(this.timer); this.timer = null; cancelAnimationFrame(this.anim); }
 
     /* ---------- text layout ---------- */
-    wrap(text) {
+    _wrapText(text) {
       const lines = [];
       String(text).split('|').forEach(part => {
         const words = clean(part).trim().split(/\s+/).filter(Boolean); let cur = [];
@@ -84,13 +92,13 @@
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
       return lines.slice(0, this.R);
     }
-    layout(lines) {
+    _layoutGrid(lines) {
       const g = Array.from({ length: this.R }, () => Array(this.C).fill(' '));
       const top = Math.max(0, Math.floor((this.R - lines.length) / 2));
       lines.forEach((l, r) => { const t = tokens(l); const left = Math.max(0, Math.floor((this.C - t.length) / 2)); t.forEach((ch, i) => { if (top + r < this.R && left + i < this.C) g[top + r][left + i] = ch; }); });
       return g;
     }
-    gridFromText(t) { return this.layout(this.wrap(t)); }
+    gridFromText(t) { return this._layoutGrid(this._wrapText(t)); }
 
     /* ---------- build ---------- */
     canType() {
@@ -156,7 +164,7 @@
         el('button', { className: 'go', textContent: 'Send', onclick: send }, mbar);
         el('button', { textContent: 'Clear', onclick: () => { this._h.callService('input_text', 'set_value', { entity_id: this.c.message_entity, value: ' ' }); this.lastRot = 0; } }, mbar);
         inp.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
-        if (this.codes && this.c.puzzle.stage_entity && this._h.user && this._h.user.is_admin) {
+        if (this.codes && this.c.puzzle && this.c.puzzle.stage_entity && this._h.user && this._h.user.is_admin) {
           this.pzBtn = el('button', { onclick: () => this.togglePuzzle() }, mbar);
         }
         el('div', { className: 'note', textContent: `Messages show for ${this.c.message_hours} hours. Use | for a new line and {R} {O} {Y} {G} {B} {V} {W} {K} for colour tiles.` }, S);
@@ -243,7 +251,7 @@
       const L = ((s && s.attributes.flights) || []).filter(f => !f.on_ground); if (!L.length) return null;
       const f = L.slice().sort((a, b) => (a.distance || 99) - (b.distance || 99))[0]; const cut = x => clean(x || '').slice(0, this.C);
       const who = cut(`${f.flight_number || f.callsign || ''} ${f.airline_short || f.airline || ''}`.trim());
-      const route = (f.airport_origin_city || f.airport_destination_city) ? cut(`${f.airport_origin_city || '?'} TO ${f.airport_destination_city || '?'}`) : '';
+      const o = f.airport_origin_city, d = f.airport_destination_city; const route = cut(o && d ? `${o} TO ${d}` : o ? `FROM ${o}` : d ? `TO ${d}` : '');
       const alt = f.altitude ? Math.round(f.altitude / 100) * 100 : 0; const unit = p.distance_unit || 'KM';
       return `${p.title || 'OVERHEAD NOW'}||${who}|${route}|${cut(f.aircraft_model || f.aircraft_code || '')}|${cut(`${alt.toLocaleString('en-GB')} FT ${Math.round(f.distance || 0)} ${unit} AWAY`)}`;
     }
@@ -306,7 +314,7 @@
       }
       if (this.flashUntil && Date.now() < this.flashUntil) { this.show(this.gridFromText(this.flashTxt)); return; }
       if (play) { this.show(this.gridFromText(this.codes[st - 1].text)); this.srcEl.textContent = `PUZZLE · CODE ${st} OF ${n}`; return; }
-      if (n && st === n + 1 && Date.now() - this.since() < 3 * 3600000) { this.show(this.gridFromText(this.c.puzzle.finale || '{G}{G}{G} ALL CODES CRACKED {G}{G}{G}')); this.srcEl.textContent = 'PUZZLE COMPLETE'; return; }
+      if (n && st === n + 1 && Date.now() - this.since() < 3 * 3600000) { this.show(this.gridFromText(this.c.puzzle.finale || '{G}{G}{G}{G}{G}{G}|ALL CODES CRACKED|{G}{G}{G}{G}{G}{G}')); this.srcEl.textContent = 'PUZZLE COMPLETE'; return; }
 
       const msg = this.fresh(this.c.message_entity, this.c.message_hours * 3600000);
       if (msg) { this.show(this.gridFromText(msg)); this.srcEl.textContent = 'MESSAGE'; return; }
